@@ -104,7 +104,7 @@ class SbBase:
         self.con = duckdb.connect(database=database, **connection_kws)
         if duckdb_threads is not None:
             self.con.execute('set threads to $threads', {'threads': duckdb_threads})
-        self.duckdb_threads = self.con.execute("select current_setting('threads')").fetchone()[0]
+        self.duckdb_threads = self.con.execute("select current_setting('threads')").fetchall()[0][0]
 
         self.sql = {
             'competitions': self._get_sql(
