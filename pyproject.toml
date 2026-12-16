@@ -28,7 +28,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 requires-python = ">=3.11"
-dependencies = ['duckdb >= 1.4.1']
+dependencies = ['duckdb >= 1.5.5']
 dynamic = ["version"]
 
 [project.optional-dependencies]

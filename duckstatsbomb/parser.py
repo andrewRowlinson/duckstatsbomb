@@ -498,6 +498,11 @@ class SbRemote(SbBase, ABC):
         batches of duckdb_threads, so memory is capped at one file per thread and
         each batch is written to the cache before the next batch is downloaded.
 
+        The downloads run on a cursor of their own. DuckDB 2.0 refuses other work on a
+        connection while a result from execute() is still open, so a download that fails
+        part way, e.g. because a cache write raised, would otherwise block the parser's
+        connection.
+
         Parameters
         ----------
         urls : list of str
@@ -512,16 +517,17 @@ class SbRemote(SbBase, ABC):
         missing = {url: key for url, key in keys.items() if key in missing_keys}
         missing_urls = list(missing)
         batch_size = self.duckdb_threads
-        with self._http_errors():
-            for start in range(0, len(missing_urls), batch_size):
-                batch = missing_urls[start : start + batch_size]
-                self.con.execute(self.sql['download_to_cache'], {'urls': batch})
-                # one row at a time, so the batch is not copied into a Python list
-                row = self.con.fetchone()
-                while row is not None:
-                    url, content = row
-                    self.cache.write(missing[url], content)
-                    row = self.con.fetchone()
+        if missing_urls:
+            with self._http_errors(), contextlib.closing(self.con.cursor()) as cursor:
+                for start in range(0, len(missing_urls), batch_size):
+                    batch = missing_urls[start : start + batch_size]
+                    cursor.execute(self.sql['download_to_cache'], {'urls': batch})
+                    # one row at a time, so the batch is not copied into a Python list
+                    row = cursor.fetchone()
+                    while row is not None:
+                        url, content = row
+                        self.cache.write(missing[url], content)
+                        row = cursor.fetchone()
         return [keys[url] for url in urls]
 
     @staticmethod
@@ -949,17 +955,19 @@ class Sbapi(SbRemote):
     def _http_errors(self):
         """Add a note to an HTTP error explaining a common failure mode.
 
-        DuckDB reports a request the API rejected as HTTP status 0, which reads as a
-        server fault, so a note is added saying what it usually means.
+        A rejected request usually means bad credentials or a subscription that does
+        not cover the data, so a note is added saying so.
         """
         try:
             yield
         except duckdb.HTTPException as exception:
-            if exception.status_code == 0:
+            # DuckDB before 1.5.6 reports a rejected request as HTTP 0, which reads as a
+            # server fault; later versions pass on the API's 401 or 403
+            if exception.status_code in (0, 401, 403):
                 exception.add_note(
-                    'The Hudl StatsBomb API rejected the request, which DuckDB reports '
-                    'as HTTP 0. This usually means the username or password is wrong, '
-                    'or the subscription does not cover this data.'
+                    'The Hudl StatsBomb API rejected the request. This usually means the '
+                    'username or password is wrong, or the subscription does not cover '
+                    'this data.'
                 )
             raise
 

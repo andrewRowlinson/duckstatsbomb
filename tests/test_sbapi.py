@@ -25,6 +25,9 @@ from duckstatsbomb import Sbapi
 from duckstatsbomb.parser import KINDS
 from dummy_api import DummyStatsBombAPI
 
+# DuckDB before 1.5.6 reports a rejected request as HTTP 0, later versions as the API's 401
+REJECTED_STATUS_CODES = (0, 401)
+
 
 @pytest.mark.parametrize(
     ('versions', 'missing'),
@@ -126,11 +129,11 @@ def test_a_direct_read_is_lazy(api):
     assert len(api.requests) == requests_before
     with pytest.raises(duckdb.HTTPException) as raised:
         relation.fetchall()
-    assert raised.value.status_code == 0
+    assert raised.value.status_code in REJECTED_STATUS_CODES
 
 
 def test_bad_credentials_are_explained_for_a_dataframe(api):
-    """duckdb reports a rejected request as HTTP 0, so the error says what that means.
+    """A rejected request gets a note saying what it usually means.
 
     A dataframe is materialised straight away, so the note is added on a direct read too.
     """
@@ -144,7 +147,7 @@ def test_bad_credentials_are_explained_for_a_dataframe(api):
     )
     with pytest.raises(duckdb.HTTPException) as raised:
         parser.match_data(MATCH_ID, kind='events')
-    assert raised.value.status_code == 0
+    assert raised.value.status_code in REJECTED_STATUS_CODES
     assert any('username or password' in note for note in raised.value.__notes__)
 
 
@@ -184,7 +187,7 @@ def test_connection_kws_work_with_the_default_database(api):
         cache_enabled=False,
         connection_kws={'config': {'threads': 1}},
     )
-    assert parser.con.execute("select current_setting('threads')").fetchone()[0] == 1
+    assert parser.con.execute("select current_setting('threads')").fetchall()[0][0] == 1
 
 
 def test_missing_credentials_raise(api, monkeypatch):
@@ -414,7 +417,7 @@ def test_cached_files(caching_parser, cache_dir):
     caching_parser.match_data(MATCH_ID, kind='events')
     files = caching_parser.cached_files()
     assert files.columns == ['path', 'size', 'downloaded_at']
-    path, size, downloaded_at = files.fetchone()
+    path, size, downloaded_at = files.fetchall()[0]
     cached = cache_dir / 'v11' / 'events' / f'{MATCH_ID}.json'
     assert Path(path) == cached
     assert size == cached.stat().st_size
@@ -502,7 +505,7 @@ def test_the_cache_does_not_hide_a_rejected_request(api, tmp_path):
     )
     with pytest.raises(duckdb.HTTPException) as raised:
         parser.match_data(MATCH_ID, kind='events')
-    assert raised.value.status_code == 0
+    assert raised.value.status_code in REJECTED_STATUS_CODES
     assert any('username or password' in note for note in raised.value.__notes__)
     assert not list((tmp_path / 'cache').rglob('*.json'))
 
@@ -528,6 +531,20 @@ def test_an_interrupted_write_is_not_cached(caching_parser, cache_dir, api, monk
     assert len(api.requests) > before
     assert cached.exists()
     assert not list(cache_dir.rglob('*.part'))
+
+
+def test_an_interrupted_download_leaves_the_connection_free(caching_parser, monkeypatch):
+    """DuckDB 2.0 refuses other work on a connection while a result from execute() is
+    still open, so a download that fails part way must not leave its result open."""
+
+    def interrupted_write(key, content):
+        raise OSError('interrupted')
+
+    monkeypatch.setattr(caching_parser.cache, 'write', interrupted_write)
+    with pytest.raises(OSError, match='interrupted'):
+        caching_parser.match_data(MATCH_ID, kind='events')
+    # a read with nothing to download first
+    assert row_count(caching_parser.matches(COMPETITION_ID, SEASON_ID)) == N_MATCHES
 
 
 def test_a_file_over_duckdbs_default_object_size_is_cached(tmp_path):
