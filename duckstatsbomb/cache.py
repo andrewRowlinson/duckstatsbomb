@@ -33,7 +33,6 @@ Sbopen(cache=NewClass(...)) or Sbapi(cache=NewClass(...)).
 """
 
 import datetime
-import os
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -145,18 +144,17 @@ class LocalCache(CacheBase):
 
     def __init__(self, directory):
         # absolute, as the relations are lazy: a relative path would be read against
-        # the working directory when the relation is evaluated, not when it was created.
-        # normpath collapses any '..' so that path() can tell whether a key stays inside.
-        self.directory = Path(os.path.normpath(Path(directory).absolute())).as_posix()
+        # the working directory when the relation is evaluated, not when it was created
+        self.directory = Path(directory).absolute().as_posix()
 
     def path(self, key):
-        # A key is a relative path below the directory. One that is absolute or climbs
-        # out with '..' would read, write or delete outside the cache, so it is refused.
-        root = Path(self.directory)
-        path = Path(os.path.normpath(root / key))
-        if path == root or not path.is_relative_to(root):
+        # A key is a relative path below the directory, e.g. 'v4/events/3788741.json'.
+        # One that is absolute or climbs out with '..' would read, write or delete
+        # outside the cache, so it is refused.
+        parts = Path(key).parts
+        if not parts or Path(key).anchor or '..' in parts:
             raise ValueError(f'cache key {key!r} is not a file below the cache directory')
-        return path.as_posix()
+        return Path(self.directory, key).as_posix()
 
     def missing(self, keys):
         return {key for key in keys if not Path(self.path(key)).exists()}
@@ -191,13 +189,14 @@ class LocalCache(CacheBase):
         root = Path(self.directory)
         if not root.is_dir():
             return
-        for dirpath, _, filenames in os.walk(root, topdown=False):
-            directory = Path(dirpath)
-            for name in filenames:
-                if name.endswith(('.json', '.json.part')):
-                    (directory / name).unlink()
-            if not any(directory.iterdir()):
-                directory.rmdir()
+        # deepest first, so a directory is reached once its contents have gone
+        entries = sorted(root.rglob('*'), key=lambda entry: len(entry.parts), reverse=True)
+        for entry in [*entries, root]:
+            if entry.is_dir() and not entry.is_symlink():
+                if not any(entry.iterdir()):
+                    entry.rmdir()
+            elif entry.name.endswith(('.json', '.json.part')):
+                entry.unlink()
 
     def glob(self):
         if any(Path(self.directory).rglob('*.json')):
