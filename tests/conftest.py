@@ -25,6 +25,9 @@ MATCH_ID = 1001
 COMPETITION_ID = 1
 SEASON_ID = 1
 N_MATCHES = 4
+# a match of the competition without match level data, which the dummy API refuses with
+# 403 as if the subscription did not cover it
+FORBIDDEN_MATCH_ID = 1002
 
 
 def data_path(kind, version, match_id=None):
@@ -81,8 +84,8 @@ def match_ids(relation):
 
 @pytest.fixture(scope='session')
 def api():
-    """A dummy StatsBomb API serving the test data."""
-    with DummyStatsBombAPI(DATA_DIR) as server:
+    """A dummy StatsBomb API serving the test data, with one match off limits."""
+    with DummyStatsBombAPI(DATA_DIR, forbidden_match_ids={FORBIDDEN_MATCH_ID}) as server:
         yield server
 
 
