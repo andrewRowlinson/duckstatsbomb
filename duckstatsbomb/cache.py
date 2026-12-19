@@ -33,7 +33,6 @@ Sbopen(cache=NewClass(...)) or Sbapi(cache=NewClass(...)).
 """
 
 import datetime
-import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -59,6 +58,12 @@ class CacheBase(ABC):
         -------
         str
             The cache file path, e.g. ``'statsbomb_cache/v4/events/3788741.json'``.
+
+        Raises
+        ------
+        ValueError
+            If the key does not name a file within the cache, e.g. it climbs out
+            with ``'..'``.
         """
 
     @abstractmethod
@@ -115,7 +120,7 @@ class CacheBase(ABC):
 
     @abstractmethod
     def delete_all(self):
-        """Delete every cached file."""
+        """Delete every cached file, leaving anything else at the cache location alone."""
 
     @abstractmethod
     def glob(self):
@@ -143,6 +148,12 @@ class LocalCache(CacheBase):
         self.directory = Path(directory).absolute().as_posix()
 
     def path(self, key):
+        # A key is a relative path below the directory, e.g. 'v4/events/3788741.json'.
+        # One that is absolute or climbs out with '..' would read, write or delete
+        # outside the cache, so it is refused.
+        parts = Path(key).parts
+        if not parts or Path(key).anchor or '..' in parts:
+            raise ValueError(f'cache key {key!r} is not a file below the cache directory')
         return Path(self.directory, key).as_posix()
 
     def missing(self, keys):
@@ -173,8 +184,19 @@ class LocalCache(CacheBase):
             path.with_name(f'{path.name}.part').unlink(missing_ok=True)
 
     def delete_all(self):
-        if Path(self.directory).is_dir():
-            shutil.rmtree(self.directory)
+        # Only the cached files are deleted, plus any directory that leaves empty, so a
+        # cache directory that holds other files as well is not wiped.
+        root = Path(self.directory)
+        if not root.is_dir():
+            return
+        # deepest first, so a directory is reached once its contents have gone
+        entries = sorted(root.rglob('*'), key=lambda entry: len(entry.parts), reverse=True)
+        for entry in [*entries, root]:
+            if entry.is_dir() and not entry.is_symlink():
+                if not any(entry.iterdir()):
+                    entry.rmdir()
+            elif entry.name.endswith(('.json', '.json.part')):
+                entry.unlink()
 
     def glob(self):
         if any(Path(self.directory).rglob('*.json')):
