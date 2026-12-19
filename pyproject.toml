@@ -63,12 +63,22 @@ Source = "https://github.com/andrewRowlinson/duckstatsbomb"
 [tool.hatch.version]
 path = "duckstatsbomb/__about__.py"
 
-# example/ has StatsBomb data that can't be published
+# Allow lists: only the files matching these patterns are shipped, so a stray file in
+# the checkout cannot get into a release. The sdist always carries pyproject.toml,
+# .gitignore, the README and the LICENSE as well.
 [tool.hatch.build.targets.sdist]
-exclude = ["/example", ".claude", "*.ipynb"]
+include = [
+  "duckstatsbomb/**/*.py",
+  "duckstatsbomb/**/*.sql",
+  "tests/**/*.py",
+  "tests/data/**/*.json",
+]
 
 [tool.hatch.build.targets.wheel]
-packages = ["duckstatsbomb"]
+include = [
+  "duckstatsbomb/**/*.py",
+  "duckstatsbomb/**/*.sql",
+]
 
 [tool.hatch.envs.default]
 dependencies = [
