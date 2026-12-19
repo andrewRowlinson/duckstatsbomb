@@ -4,6 +4,7 @@ import base64
 import collections
 import contextlib
 import importlib.util
+import numbers
 import os
 import pkgutil
 import string
@@ -465,12 +466,22 @@ class SbRemote(SbBase, ABC):
         Returns
         -------
         url : list of str
+
+        Raises
+        ------
+        TypeError
+            If a match_id is not a whole number. The ids are built into urls and cache
+            paths, so anything else, e.g. a string, is refused rather than passed on.
         """
-        if not isinstance(match_id, collections.abc.Iterable):
+        if isinstance(match_id, str) or not isinstance(match_id, collections.abc.Iterable):
             match_id = [match_id]
         # dict.fromkeys dedupes like set() but keeps the original order. Duplicates
         # must be removed as duckdb's read_json return rows for each time the file is listed
-        return [f'{url_slug}/{matchid}{self.url_ending}' for matchid in dict.fromkeys(match_id)]
+        match_ids = list(dict.fromkeys(match_id))
+        for matchid in match_ids:
+            if not isinstance(matchid, numbers.Integral):
+                raise TypeError(f'match_id must be an int or a list of int, got {matchid!r}')
+        return [f'{url_slug}/{matchid}{self.url_ending}' for matchid in match_ids]
 
     def _cache_key(self, url):
         """The key a url is cached under: its path below the base url.
@@ -735,7 +746,11 @@ class SbRemote(SbBase, ABC):
         return self._format_output(relation)
 
     def clear_cache(self):
-        """Delete the cache and everything in it."""
+        """Delete every cached file.
+
+        Other files in the cache directory are left alone, and the directory itself is
+        removed once it is empty.
+        """
         self.cache.delete_all()
 
 

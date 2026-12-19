@@ -33,7 +33,7 @@ Sbopen(cache=NewClass(...)) or Sbapi(cache=NewClass(...)).
 """
 
 import datetime
-import shutil
+import os
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -59,6 +59,12 @@ class CacheBase(ABC):
         -------
         str
             The cache file path, e.g. ``'statsbomb_cache/v4/events/3788741.json'``.
+
+        Raises
+        ------
+        ValueError
+            If the key does not name a file within the cache, e.g. it climbs out
+            with ``'..'``.
         """
 
     @abstractmethod
@@ -115,7 +121,7 @@ class CacheBase(ABC):
 
     @abstractmethod
     def delete_all(self):
-        """Delete every cached file."""
+        """Delete every cached file, leaving anything else at the cache location alone."""
 
     @abstractmethod
     def glob(self):
@@ -139,11 +145,18 @@ class LocalCache(CacheBase):
 
     def __init__(self, directory):
         # absolute, as the relations are lazy: a relative path would be read against
-        # the working directory when the relation is evaluated, not when it was created
-        self.directory = Path(directory).absolute().as_posix()
+        # the working directory when the relation is evaluated, not when it was created.
+        # normpath collapses any '..' so that path() can tell whether a key stays inside.
+        self.directory = Path(os.path.normpath(Path(directory).absolute())).as_posix()
 
     def path(self, key):
-        return Path(self.directory, key).as_posix()
+        # A key is a relative path below the directory. One that is absolute or climbs
+        # out with '..' would read, write or delete outside the cache, so it is refused.
+        root = Path(self.directory)
+        path = Path(os.path.normpath(root / key))
+        if path == root or not path.is_relative_to(root):
+            raise ValueError(f'cache key {key!r} is not a file below the cache directory')
+        return path.as_posix()
 
     def missing(self, keys):
         return {key for key in keys if not Path(self.path(key)).exists()}
@@ -173,8 +186,18 @@ class LocalCache(CacheBase):
             path.with_name(f'{path.name}.part').unlink(missing_ok=True)
 
     def delete_all(self):
-        if Path(self.directory).is_dir():
-            shutil.rmtree(self.directory)
+        # Only the cached files are deleted, plus any directory that leaves empty, so a
+        # cache directory that holds other files as well is not wiped.
+        root = Path(self.directory)
+        if not root.is_dir():
+            return
+        for dirpath, _, filenames in os.walk(root, topdown=False):
+            directory = Path(dirpath)
+            for name in filenames:
+                if name.endswith(('.json', '.json.part')):
+                    (directory / name).unlink()
+            if not any(directory.iterdir()):
+                directory.rmdir()
 
     def glob(self):
         if any(Path(self.directory).rglob('*.json')):

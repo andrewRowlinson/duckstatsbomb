@@ -23,6 +23,7 @@ from conftest import (
     row_count,
 )
 from duckstatsbomb import Sbapi
+from duckstatsbomb.cache import LocalCache
 from duckstatsbomb.parser import KINDS
 from dummy_api import DummyStatsBombAPI
 
@@ -269,6 +270,22 @@ def test_match_data_with_no_match_ids(parser):
         parser.match_data([], kind='events')
 
 
+@pytest.mark.parametrize(
+    'match_id', ['1001', '../../v11/events/1002', 1001.0, [MATCH_ID, '1'], None]
+)
+def test_match_ids_must_be_whole_numbers(parser, match_id):
+    """A match id is built into a url and a cache path, so anything but an int is refused
+    before any request is made."""
+    with pytest.raises(TypeError, match='match_id must be an int'):
+        parser.match_data(match_id, kind='events')
+
+
+def test_match_ids_from_a_dataframe_are_accepted(parser):
+    """pandas hands back numpy integers, which count as whole numbers."""
+    numpy = pytest.importorskip('numpy')
+    assert match_ids(parser.match_data(numpy.int64(MATCH_ID), kind='tactics')) == [MATCH_ID]
+
+
 def test_supported_versions_match_the_sql_directories():
     """SUPPORTED_VERSIONS is written by hand, so check it against the vN directories.
 
@@ -418,6 +435,32 @@ def test_clear_cache_removes_the_directory(caching_parser, cache_dir):
     caching_parser.clear_cache()
     assert not cache_dir.exists()
     caching_parser.clear_cache()  # clearing an absent cache is fine
+
+
+def test_clear_cache_leaves_other_files_alone(caching_parser, cache_dir):
+    """Only the cached files are deleted, so a cache_path that points at a directory
+    holding other files does not lose them."""
+    caching_parser.match_data(MATCH_ID, kind='events')
+    notes = cache_dir / 'notes.txt'
+    notes.write_text('keep me')
+    caching_parser.clear_cache()
+    assert notes.read_text() == 'keep me'
+    assert not list(cache_dir.rglob('*.json'))
+    assert not (cache_dir / 'v11').exists()  # the emptied directories go
+
+
+@pytest.mark.parametrize('key', ['../escape.json', '/escape.json', 'v11/../../escape.json', ''])
+def test_a_cache_key_cannot_leave_the_cache_directory(cache_dir, key):
+    """A key is a path below the cache directory, so one that climbs out is refused
+    rather than read, written or deleted."""
+    cache = LocalCache(cache_dir)
+    with pytest.raises(ValueError, match='below the cache directory'):
+        cache.path(key)
+    with pytest.raises(ValueError, match='below the cache directory'):
+        cache.write(key, '[]')
+    with pytest.raises(ValueError, match='below the cache directory'):
+        cache.delete([key])
+    assert not list(cache_dir.parent.glob('escape.json'))
 
 
 def test_cached_files(caching_parser, cache_dir):
