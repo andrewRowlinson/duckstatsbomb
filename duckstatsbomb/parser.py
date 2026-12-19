@@ -477,11 +477,12 @@ class SbRemote(SbBase, ABC):
             match_id = [match_id]
         # dict.fromkeys dedupes like set() but keeps the original order. Duplicates
         # must be removed as duckdb's read_json return rows for each time the file is listed
-        match_ids = list(dict.fromkeys(match_id))
-        for matchid in match_ids:
+        urls = []
+        for matchid in dict.fromkeys(match_id):
             if not isinstance(matchid, numbers.Integral):
                 raise TypeError(f'match_id must be an int or a list of int, got {matchid!r}')
-        return [f'{url_slug}/{matchid}{self.url_ending}' for matchid in match_ids]
+            urls.append(f'{url_slug}/{matchid}{self.url_ending}')
+        return urls
 
     def _cache_key(self, url):
         """The key a url is cached under: its path below the base url.
