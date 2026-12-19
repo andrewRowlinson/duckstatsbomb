@@ -13,6 +13,7 @@ import pytest
 from conftest import (
     COMPETITION_ID,
     DATA_DIR,
+    FORBIDDEN_MATCH_ID,
     MATCH_ID,
     N_MATCHES,
     SEASON_ID,
@@ -25,8 +26,19 @@ from duckstatsbomb import Sbapi
 from duckstatsbomb.parser import KINDS
 from dummy_api import DummyStatsBombAPI
 
-# DuckDB before 1.5.6 reports a rejected request as HTTP 0, later versions as the API's 401
-REJECTED_STATUS_CODES = (0, 401)
+
+@pytest.fixture(params=['bad credentials', 'uncovered match'])
+def rejection(request, api):
+    """A request the API rejects, as (Sbapi credentials, match_id, status codes).
+
+    DuckDB before 1.5.6 reports any rejected request as HTTP 0; later versions pass on
+    the API's status, 401 for bad credentials and 403 for data the subscription does
+    not cover.
+    """
+    if request.param == 'bad credentials':
+        return {'sb_username': 'wrong', 'sb_password': 'wrong'}, MATCH_ID, (0, 401)
+    credentials = {'sb_username': api.username, 'sb_password': api.password}
+    return credentials, FORBIDDEN_MATCH_ID, (0, 403)
 
 
 @pytest.mark.parametrize(
@@ -120,35 +132,31 @@ def test_sends_basic_auth(parser, api):
     assert authorizations == {f'Basic {token}'}
 
 
-def test_a_direct_read_is_lazy(api):
+def test_a_direct_read_is_lazy(api, rejection):
     """Without the cache a relation is a query that has not run yet, so nothing is
     requested until it is used, and a rejection surfaces then as duckdb's own error."""
-    parser = Sbapi(sb_username='wrong', sb_password='wrong', url=api.url, cache_enabled=False)
+    credentials, match_id, status_codes = rejection
+    parser = Sbapi(url=api.url, cache_enabled=False, **credentials)
     requests_before = len(api.requests)
-    relation = parser.match_data(MATCH_ID, kind='events')
+    relation = parser.match_data(match_id, kind='events')
     assert len(api.requests) == requests_before
     with pytest.raises(duckdb.HTTPException) as raised:
         relation.fetchall()
-    assert raised.value.status_code in REJECTED_STATUS_CODES
+    assert raised.value.status_code in status_codes
 
 
-def test_bad_credentials_are_explained_for_a_dataframe(api):
+def test_a_rejection_is_explained_for_a_dataframe(api, rejection):
     """A rejected request gets a note saying what it usually means.
 
     A dataframe is materialised straight away, so the note is added on a direct read too.
     """
     pytest.importorskip('pandas')
-    parser = Sbapi(
-        sb_username='wrong',
-        sb_password='wrong',
-        url=api.url,
-        cache_enabled=False,
-        output_format='pandas',
-    )
+    credentials, match_id, status_codes = rejection
+    parser = Sbapi(url=api.url, cache_enabled=False, output_format='pandas', **credentials)
     with pytest.raises(duckdb.HTTPException) as raised:
-        parser.match_data(MATCH_ID, kind='events')
-    assert raised.value.status_code in REJECTED_STATUS_CODES
-    assert any('username or password' in note for note in raised.value.__notes__)
+        parser.match_data(match_id, kind='events')
+    assert raised.value.status_code in status_codes
+    assert any('rejected the request' in note for note in raised.value.__notes__)
 
 
 def test_other_http_errors_get_no_note(caching_parser):
@@ -498,15 +506,14 @@ def test_files_are_written_in_batches_of_one_per_thread(tmp_path, monkeypatch):
         assert written_early == n_matches - threads
 
 
-def test_the_cache_does_not_hide_a_rejected_request(api, tmp_path):
+def test_the_cache_does_not_hide_a_rejected_request(api, rejection, tmp_path):
     """Downloading into the cache explains a rejection the same way as a direct read."""
-    parser = Sbapi(
-        sb_username='wrong', sb_password='wrong', url=api.url, cache_path=str(tmp_path / 'cache')
-    )
+    credentials, match_id, status_codes = rejection
+    parser = Sbapi(url=api.url, cache_path=str(tmp_path / 'cache'), **credentials)
     with pytest.raises(duckdb.HTTPException) as raised:
-        parser.match_data(MATCH_ID, kind='events')
-    assert raised.value.status_code in REJECTED_STATUS_CODES
-    assert any('username or password' in note for note in raised.value.__notes__)
+        parser.match_data(match_id, kind='events')
+    assert raised.value.status_code in status_codes
+    assert any('rejected the request' in note for note in raised.value.__notes__)
     assert not list((tmp_path / 'cache').rglob('*.json'))
 
 

@@ -5,6 +5,8 @@ authentication, and the same JSON payloads. It serves test data files laid out a
 ``{kind}/v{version}/{match_id}.json``, plus ``matches/v{version}/matches.json`` and
 ``competitions/v{version}/competitions.json``, below a data directory, so the
 tests exercise the whole path from url building through authentication to the SQL.
+Like the API, it answers the wrong credentials with 401 and a match the subscription
+does not cover with 403.
 
 Examples
 --------
@@ -52,6 +54,9 @@ class DummyStatsBombAPI:
     max_matches : int, default None
         Truncate the matches endpoint to this many matches, to keep the tests that
         read a whole competition small.
+    forbidden_match_ids : iterable of int, default ()
+        Matches to refuse with 403 Forbidden when the credentials are right, standing
+        in for data a subscription does not cover.
 
     Attributes
     ----------
@@ -69,12 +74,14 @@ class DummyStatsBombAPI:
         password='passwd',
         alias_match_ids=False,
         max_matches=None,
+        forbidden_match_ids=(),
     ):
         self.data_dir = Path(data_dir)
         self.username = username
         self.password = password
         self.alias_match_ids = alias_match_ids
         self.max_matches = max_matches
+        self.forbidden_match_ids = set(forbidden_match_ids)
         self.requests = []
         self._raw_cache = {}
         self._server = None
@@ -94,6 +101,18 @@ class DummyStatsBombAPI:
         """The Authorization header value a correctly authenticated request sends."""
         token = b64encode(f'{self.username}:{self.password}'.encode()).decode()
         return f'Basic {token}'
+
+    def _forbidden(self, path):
+        """Whether a path asks for match level data of a match the subscription does
+        not cover.
+
+        Parameters
+        ----------
+        path : str
+            The requested url path, e.g. '/api/v11/events/1002'.
+        """
+        match = re.fullmatch(r'/api/v(\d+)/([\w-]+)/(\d+)', path)
+        return match is not None and int(match.group(3)) in self.forbidden_match_ids
 
     def _read_file(self, name):
         """Return a parsed test data file, or None if it does not exist.
@@ -183,7 +202,8 @@ class DummyStatsBombAPI:
         api = self
 
         class Handler(BaseHTTPRequestHandler):
-            """Serves the test data, rejecting unauthenticated requests like the API."""
+            """Serves the test data, refusing bad credentials and uncovered matches like
+            the API."""
 
             protocol_version = 'HTTP/1.1'
 
@@ -206,6 +226,8 @@ class DummyStatsBombAPI:
                 api.requests.append((self.path, authorization))
                 if authorization != api._expected_authorization():
                     return 401, b'{"error": "unauthorized"}'
+                if api._forbidden(self.path):
+                    return 403, b'{"error": "forbidden"}'
                 payload = api._payload(self.path)
                 if payload is None:
                     return 404, b'{"error": "not found"}'
